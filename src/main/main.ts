@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, screen, globalShortcut, shell } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu, Tray, nativeImage, screen, globalShortcut, shell } from 'electron';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { Store } from './store';
@@ -11,10 +11,11 @@ import { reconcile, sameSnapshot, ViewSnapshot } from './reconcile';
 import { AutoCollapse } from './autocollapse';
 import { readQuota } from './quota';
 import { QuotaState } from './adapters/types';
-import { showToolboxMenu, installToolIpc, openTool } from './tools';
+import { showToolboxMenu, installToolIpc, openTool, TOOLS } from './tools';
 import { initUpdater, checkForUpdates, installUpdaterIpc, getAvailableVersion, setUpdaterStateListener, setUpdaterProgressListener, downloadNow } from './updater';
 import { installLanIpc } from './lan/ipc';
 import { lanManager } from './lan/lan';
+import { EdgeButton } from './edge';
 
 const WIDTH = 362;
 const HEADER_H = 42;
@@ -41,6 +42,10 @@ const LIST_MAX_H = 600;
 const MINI_H = 40;
 
 const isDev = process.argv.includes('--dev');
+const packagedEdgePreview = app.isPackaged && require(path.join(app.getAppPath(), 'package.json')).agentPulseEdgePreview === true;
+const isolatedPreview = packagedEdgePreview || process.argv.includes('--edge-preview');
+const edgeMode = app.isPackaged || isolatedPreview;
+const panelWidth = edgeMode ? 414 : WIDTH;
 
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -53,6 +58,8 @@ let quitting = false;
 let lastRenderedHeight = 0;
 let quotaCache: QuotaState | undefined;
 let quotaTimer: NodeJS.Timeout | null = null;
+let edge: EdgeButton | undefined;
+let panelMenuOpen = false;
 
 const adapters: AgentAdapter[] = [new CodexAdapter(), new DshAdapter(), new WorkBuddyAdapter(), new DevinAdapter()];
 
@@ -139,7 +146,10 @@ function refresh(force = false): void {
   if (changed && win && !win.isDestroyed()) {
     win.webContents.send('pulse:update', snap);
   }
-  if (changed) autoCollapse?.tick();
+  if (changed) {
+    autoCollapse?.tick();
+    edge?.update(snap);
+  }
   updateTray(snap);
 }
 
@@ -199,7 +209,7 @@ function installWatchers(): void {
  */
 function computeHeight(snap: ViewSnapshot): number {
   const st = store.get();
-  if (st.collapsed) return MINI_H;
+  if (!edgeMode && st.collapsed) return MINI_H;
   if (snap.items.length === 0) return HEADER_H + EMPTY_H;
 
   const done = snap.items.filter((s) => s.state === 'done_unread').length;
@@ -238,7 +248,7 @@ function createWindow(): void {
   }
 
   win = new BrowserWindow({
-    width: WIDTH,
+    width: panelWidth,
     height: h,
     x: pos.x,
     y: pos.y,
@@ -270,23 +280,31 @@ function createWindow(): void {
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
   win.once('ready-to-show', () => {
-    win?.showInactive();
+    if (!edgeMode) win?.showInactive();
     // 首次按真实内容调整高度
     setTimeout(() => {
-      if (lastSnapshot) applyHeight(computeHeight(lastSnapshot), true);
+      if (!lastRenderedHeight && lastSnapshot) applyHeight(computeHeight(lastSnapshot), true);
     }, 60);
   });
 
   win.on('moved', () => {
-    if (!win) return;
+    if (!win || edgeMode) return;
     const [x, y] = win.getPosition();
     store.patch({ window: { x, y, width: WIDTH } });
+  });
+
+  win.on('blur', () => {
+    if (edgeMode && !panelMenuOpen) {
+      setTimeout(() => {
+        if (!panelMenuOpen && !win?.isFocused() && !edge?.isFocused()) hidePanel();
+      }, 80);
+    }
   });
 
   win.on('close', (e) => {
     if (!quitting) {
       e.preventDefault();
-      win?.hide();
+      hidePanel();
     }
   });
 
@@ -303,7 +321,7 @@ function applyHeight(h: number, force = false): void {
   if (!force && Math.abs(target - lastRenderedHeight) < 1) return;
   lastRenderedHeight = target;
   const b = win.getBounds();
-  win.setBounds({ x: b.x, y: b.y, width: WIDTH, height: target }, false);
+  win.setBounds(edge?.panelBounds(panelWidth, target) ?? { x: b.x, y: b.y, width: panelWidth, height: target }, false);
 }
 
 /**
@@ -374,12 +392,12 @@ function updateTray(snap: ViewSnapshot): void {
   tray.setImage(trayIcon(snap.attention));
 }
 
-function buildTrayMenu(): void {
+function buildTrayMenu(): Menu | undefined {
   if (!tray) return;
   const st = store.get();
   const menu = Menu.buildFromTemplate([
     {
-      label: win?.isVisible() ? '隐藏浮窗' : '显示浮窗',
+      label: win?.isVisible() ? '收起 Agent Pulse' : '打开 Agent Pulse',
       click: () => toggleVisible(),
     },
     { type: 'separator' },
@@ -392,16 +410,16 @@ function buildTrayMenu(): void {
         applyAlwaysOnTop(item.checked);
       },
     },
-    {
+    ...(edge ? [{ label: '贴边按钮', submenu: edge.menuItems() }] : [{
       label: '折叠为细条',
-      type: 'checkbox',
+      type: 'checkbox' as const,
       checked: st.collapsed,
-      click: (item) => {
+      click: (item: Electron.MenuItem) => {
         store.patch({ collapsed: item.checked });
         if (lastSnapshot) applyHeight(computeHeight(lastSnapshot), true);
         win?.webContents.send('pulse:state', { alwaysOnTop: store.get().alwaysOnTop, collapsed: item.checked });
       },
-    },
+    }]),
     { type: 'separator' },
     {
       label: '全部标记已读',
@@ -411,15 +429,15 @@ function buildTrayMenu(): void {
         refresh(true);
       },
     },
-    {
+    ...(!isolatedPreview ? [{
       label: '开机自启',
-      type: 'checkbox',
+      type: 'checkbox' as const,
       checked: st.autostart,
-      click: (item) => {
+      click: (item: Electron.MenuItem) => {
         store.patch({ autostart: item.checked });
         applyAutostart(item.checked);
       },
-    },
+    }] : []),
     {
       label: '清除已读/忽略记录',
       click: () => {
@@ -432,7 +450,7 @@ function buildTrayMenu(): void {
       label: '🛜 内网通',
       click: () => openTool('lanchat'),
     },
-    {
+    ...(!isolatedPreview ? [{
       // 有已知新版本时，菜单项醒目标注，点击直接下载；
       // 否则显示「检查更新」，点击触发一次检查
       label: getAvailableVersion()
@@ -442,11 +460,12 @@ function buildTrayMenu(): void {
         if (getAvailableVersion()) void downloadNow();
         else checkForUpdates();
       },
-    },
+    }] : []),
     { type: 'separator' },
     { label: '退出', click: () => { quitting = true; app.quit(); } },
   ]);
   tray.setContextMenu(menu);
+  return menu;
 }
 
 function applyAlwaysOnTop(on: boolean): void {
@@ -522,13 +541,34 @@ function applyAutostart(on: boolean): void {
   }
 }
 
-function toggleVisible(): void {
-  if (!win) return;
-  if (win.isVisible()) win.hide();
-  else {
-    win.showInactive();
-  }
+function hidePanel(): void {
+  if (!win?.isVisible()) return;
+  win.hide();
+  edge?.setPanelOpen(false);
   buildTrayMenu();
+}
+
+function showPanel(): void {
+  if (!win) return;
+  if (edgeMode) {
+    edge?.setPanelOpen(true);
+    applyHeight(lastRenderedHeight || (lastSnapshot ? computeHeight(lastSnapshot) : HEADER_H + EMPTY_H), true);
+    win.show();
+  } else win.showInactive();
+  buildTrayMenu();
+}
+
+function toggleVisible(): void {
+  if (win?.isVisible()) hidePanel();
+  else showPanel();
+}
+
+function openPanelMenu(open: (closed: () => void) => void): void {
+  panelMenuOpen = true;
+  open(() => {
+    panelMenuOpen = false;
+    if (edgeMode && win && !win.isFocused()) hidePanel();
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -537,6 +577,41 @@ function toggleVisible(): void {
 
 function installIpc(): void {
   ipcMain.handle('pulse:get', () => lastSnapshot ?? collect());
+
+  const toolPreferences = () => ({
+    favorites: store.get().favoriteTools ?? [],
+    recent: store.get().recentTools ?? [],
+  });
+
+  ipcMain.handle('pulse:tools', (event) => {
+    if (event.sender !== win?.webContents) return null;
+    const tools = TOOLS.map(({ id, label, icon, keywords }) => ({ id, label, icon, keywords }));
+    return { tools, ...toolPreferences() };
+  });
+
+  ipcMain.handle('pulse:favoriteTool', (event, id: string) => {
+    if (event.sender !== win?.webContents || !TOOLS.some((tool) => tool.id === id)) return null;
+    const { favorites } = toolPreferences();
+    store.patch({ favoriteTools: favorites.includes(id) ? favorites.filter((favorite) => favorite !== id) : [...favorites, id] });
+    return toolPreferences();
+  });
+
+  ipcMain.on('pulse:openTool', (event, id: string) => {
+    if (event.sender !== win?.webContents || !TOOLS.some((tool) => tool.id === id)) return;
+    const { recent } = toolPreferences();
+    store.patch({ recentTools: [id, ...recent.filter((item) => item !== id)].slice(0, 5) });
+    event.sender.send('pulse:toolPreferences', toolPreferences());
+    hidePanel();
+    openTool(id);
+  });
+
+  ipcMain.handle('pulse:copyResult', (event, key: string) => {
+    if (event.sender !== win?.webContents) return false;
+    const session = lastSnapshot?.items.find((item) => item.key === key);
+    if (!session?.resultSummary) return false;
+    clipboard.writeText(session.resultSummary);
+    return true;
+  });
 
   ipcMain.on('pulse:height', (_e, h: number) => {
     if (typeof h === 'number' && isFinite(h)) applyHeight(h);
@@ -573,7 +648,6 @@ function installIpc(): void {
       template.push({
         label: '复制结果摘要',
         click: () => {
-          const { clipboard } = require('electron');
           clipboard.writeText(`${session.title}\n${session.resultSummary}`);
         },
       });
@@ -607,23 +681,30 @@ function installIpc(): void {
       {
         label: '复制会话 ID',
         click: () => {
-          const { clipboard } = require('electron');
           clipboard.writeText(key);
         },
       },
     );
 
-    Menu.buildFromTemplate(template).popup({ window: win });
+    const menu = Menu.buildFromTemplate(template);
+    const parent = win;
+    openPanelMenu((closed) => menu.popup({ window: parent, callback: closed }));
   });
 
 
   ipcMain.on('pulse:mainMenu', () => {
-    if (!win) return;
-    buildTrayMenu();
-    tray?.popUpContextMenu();
+    const parent = win;
+    if (!parent) return;
+    const menu = buildTrayMenu();
+    if (edgeMode) openPanelMenu((closed) => menu?.popup({ window: parent, callback: closed }));
+    else tray?.popUpContextMenu();
   });
 
   ipcMain.on('pulse:collapse', (_e, collapsed: boolean) => {
+    if (edgeMode) {
+      hidePanel();
+      return;
+    }
     store.patch({ collapsed: !!collapsed });
     autoCollapse?.onManualToggle();
     if (lastSnapshot) applyHeight(computeHeight(lastSnapshot), true);
@@ -635,12 +716,11 @@ function installIpc(): void {
     store.patch({ alwaysOnTop: next });
     applyAlwaysOnTop(next);
     buildTrayMenu();
-    win?.webContents.send('pulse:state', { alwaysOnTop: next, collapsed: store.get().collapsed });
+    win?.webContents.send('pulse:state', { alwaysOnTop: next, collapsed: !edgeMode && store.get().collapsed });
   });
 
   ipcMain.on('pulse:hide', () => {
-    win?.hide();
-    buildTrayMenu();
+    hidePanel();
   });
 
   ipcMain.on('pulse:quit', () => {
@@ -650,12 +730,14 @@ function installIpc(): void {
 
   ipcMain.handle('pulse:state', () => ({
     alwaysOnTop: store.get().alwaysOnTop,
-    collapsed: store.get().collapsed,
+    collapsed: !edgeMode && store.get().collapsed,
+    edgeMode,
   }));
 
   // 工具箱按钮：弹出工具菜单（挂在浮窗上）
   ipcMain.on('pulse:toolbox', () => {
-    showToolboxMenu(win ?? null);
+    if (edgeMode) openPanelMenu((closed) => showToolboxMenu(win, closed, hidePanel));
+    else showToolboxMenu(win);
   });
 
   // 工具窗口的打开/保存/另存
@@ -669,25 +751,32 @@ function installIpc(): void {
 /* 启动                                                                */
 /* ------------------------------------------------------------------ */
 
+if (isolatedPreview) {
+  const previewData = path.join(app.getPath('appData'), packagedEdgePreview ? 'agent-pulse-quick-preview' : 'agent-pulse-edge-preview');
+  fs.mkdirSync(previewData, { recursive: true });
+  app.setPath('userData', previewData);
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    win?.showInactive();
+    showPanel();
   });
 
   app.whenReady().then(() => {
     store = new Store();
-    initAutoCollapse();
+    if (edgeMode) edge = new EdgeButton(store, toggleVisible, hidePanel);
+    else initAutoCollapse();
 
     // 启动时同步开机自启状态：store 里的 autostart 若为 true，确保系统
     // 自启项确实存在（注册表项可能因卸载/清理/换形态而丢失，导致「以为
     // 开了自启实际没生效」）。
-    if (store.get().autostart) applyAutostart(true);
+    if (!isolatedPreview && store.get().autostart) applyAutostart(true);
 
-    if (process.platform === 'win32') {
-      app.setAppUserModelId('com.agentpulse.app');
+    if (process.platform === 'win32' && (!isolatedPreview || packagedEdgePreview)) {
+      app.setAppUserModelId(packagedEdgePreview ? 'com.agentpulse.quickpreview' : 'com.agentpulse.app');
     }
 
     createWindow();
@@ -695,14 +784,14 @@ if (!gotLock) {
     installLanIpc();
 
     // 远程更新：启动后静默检查（内部延迟 8 秒）
-    if (win) initUpdater(win);
+    if (win && !isolatedPreview) initUpdater(win);
 
     // 更新状态变化（发现新版/无新版）时重建托盘菜单，让「检查更新」项
     // 动态显示「🆕 发现新版本 X」
     setUpdaterStateListener(() => buildTrayMenu());
 
     tray = new Tray(trayIcon(false));
-    tray.setToolTip('Agent Pulse');
+    tray.setToolTip(isolatedPreview ? 'Agent Pulse · 贴边预览' : 'Agent Pulse');
     tray.on('click', () => toggleVisible());
     buildTrayMenu();
 
@@ -714,8 +803,13 @@ if (!gotLock) {
       }
     });
 
-    globalShortcut.register('Alt+Shift+A', () => toggleVisible());
+    const registered = globalShortcut.register('Alt+Shift+A', toggleVisible);
+    if (edgeMode && !registered) globalShortcut.register('Alt+Shift+P', toggleVisible);
     globalShortcut.register('Alt+Shift+C', () => {
+      if (edgeMode) {
+        hidePanel();
+        return;
+      }
       const next = !store.get().collapsed;
       store.patch({ collapsed: next });
       if (lastSnapshot) applyHeight(computeHeight(lastSnapshot), true);

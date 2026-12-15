@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+    <title>Agent Pulse · 贴边按钮</title>
+    <link rel="stylesheet" href="edge.css">
+  </head>
+  <body>
+    <div id="tile">
+      <button id="edge" type="button" aria-label="打开 Agent Pulse">
+        <span class="grip"></span>
+        <span class="ring"></span>
+        <span class="count" hidden></span>
+      </button>
+      <span class="drag-cue" aria-hidden="true"></span>
+    </div>
+    <script src="edge.js"></script>
+  </body>
+</html>

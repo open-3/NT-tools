@@ -1,0 +1,57 @@
+:root {
+  color-scheme: dark;
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  --surface: #151e2c;
+  --border: #3a475a;
+  --signal: #9aadc4;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { display: flex; align-items: center; justify-content: flex-end; }
+[data-side="left"] body { justify-content: flex-start; }
+[data-status="waiting"] { --signal: #ffc377; --border: #786044; }
+[data-status="running"] { --signal: #69d7a0; }
+[data-status="unread"] { --signal: #8ab9ff; }
+
+#tile {
+  position: relative;
+  width: 12px;
+  height: 32px;
+}
+
+#edge {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 11px 0 0 11px;
+  background: var(--surface);
+  color: var(--signal);
+  place-items: center;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+#edge:active { cursor: grabbing; }
+
+[data-side="left"] #edge { border-radius: 0 11px 11px 0; }
+[data-expanded="true"] #tile { width: 36px; height: 36px; }
+.drag-cue { display: none; }
+[data-expanded="true"] .drag-cue {
+  display: grid;
+  position: absolute;
+  inset: 1px 1px auto;
+  height: 10px;
+  place-items: center;
+  pointer-events: none;
+}
+.drag-cue::before { content: ""; width: 10px; height: 2px; border-radius: 2px; background: #76879b; }
+.grip { width: 3px; height: 16px; border-radius: 3px; background: currentColor; }
+.ring { display: none; width: 15px; height: 15px; margin-top: 5px; border: 2px solid currentColor; border-radius: 50%; }
+.count { margin-top: 5px; font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+[data-expanded="true"] .grip { display: none; }
+[data-expanded="true"] .ring { display: block; }
+[data-count="true"] .ring { display: none; }

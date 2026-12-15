@@ -24,6 +24,8 @@ export interface ToolDef {
   label: string;
   /** 菜单里的图标字（用字符代替图标，避免依赖图标字体） */
   icon: string;
+  /** 用于在快捷面板中通过别名搜索。 */
+  keywords?: string;
   /**
    * 该工具是否需要在页面里嵌外部网页（<webview>）。
    * 需要时开窗必须启用 webviewTag —— 因为是页面级开关，不能按工具单独开，
@@ -39,30 +41,30 @@ export interface ToolDef {
 
 /** 工具注册表 —— 以后加小工具就在这加一行。 */
 export const TOOLS: ToolDef[] = [
-  { id: 'jsonfmt', label: 'JSON 格式化', icon: '{ }' },
-  { id: 'translate', label: '翻译', icon: '译', webview: true },
-  { id: 'ocr', label: '图片取字', icon: '文' },
+  { id: 'jsonfmt', label: 'JSON 格式化', icon: '{ }', keywords: 'format 美化' },
+  { id: 'translate', label: '翻译', icon: '译', keywords: '百度 中英', webview: true },
+  { id: 'ocr', label: '图片取字', icon: '文', keywords: '文字识别 截图提取' },
   // 第一档：开发者小工具
   { id: 'timestamp', label: '时间戳换算', icon: '⏱', size: { width: 560, height: 640 } },
-  { id: 'codec', label: '编码转换', icon: '⇄', size: { width: 620, height: 680 } },
+  { id: 'codec', label: '编码转换', icon: '⇄', keywords: 'base64 url unicode', size: { width: 620, height: 680 } },
   { id: 'regex', label: '正则测试', icon: '.*', size: { width: 760, height: 720 } },
-  { id: 'generate', label: '随机生成', icon: '⚄', size: { width: 560, height: 680 } },
+  { id: 'generate', label: '随机生成', icon: '⚄', keywords: 'uuid 密码', size: { width: 560, height: 680 } },
   { id: 'color', label: '颜色转换', icon: '●', size: { width: 540, height: 620 } },
   { id: 'jwt', label: 'JWT 解析', icon: '🔑', size: { width: 720, height: 720 } },
   // 第二档：复用 OCR/文件/剪贴板
   { id: 'screentranslate', label: '截图翻译', icon: '📸', size: { width: 720, height: 760 } },
   { id: 'imgcompress', label: '图片压缩', icon: '🗜', size: { width: 640, height: 700 } },
   { id: 'qrcode', label: '二维码', icon: '▣', size: { width: 620, height: 680 } },
-  { id: 'table', label: '表格查看', icon: '⊞', size: { width: 860, height: 760 } },
+  { id: 'table', label: '表格查看', icon: '⊞', keywords: 'excel csv xlsx', size: { width: 860, height: 760 } },
   // 第三档：复用本地数据聚合
   { id: 'diskusage', label: '磁盘占用', icon: '◔', size: { width: 640, height: 740 } },
-  { id: 'netstat', label: '端口进程', icon: '⬡', size: { width: 720, height: 720 } },
+  { id: 'netstat', label: '端口进程', icon: '⬡', keywords: 'tcp udp 网络', size: { width: 720, height: 720 } },
   { id: 'clipboard', label: '剪贴板历史', icon: '📋', size: { width: 560, height: 680 } },
   { id: 'env', label: '环境变量', icon: '🎛', size: { width: 700, height: 740 } },
   // 其他小工具
   { id: 'cheatsheet', label: '终端小抄', icon: '⌘', size: { width: 740, height: 760 } },
   // 局域网通信（聊天 + 传文件，专属 preload）
-  { id: 'lanchat', label: '内网通', icon: '🛜', size: { width: 860, height: 640 } },
+  { id: 'lanchat', label: '内网通', icon: '🛜', keywords: '局域网 聊天 聊天记录 文件传输', size: { width: 860, height: 640 } },
 ];
 
 /** 每个工具当前打开的窗口列表（按 id 分组，窗口关闭时移除） */
@@ -183,18 +185,20 @@ export function openTool(toolId: string): void {
 }
 
 /** 弹出工具箱菜单（挂到浮窗的工具箱按钮上） */
-export function showToolboxMenu(parent: BrowserWindow | null): void {
+export function showToolboxMenu(parent: BrowserWindow | null, closed?: () => void, selected?: () => void): void {
   const template: Electron.MenuItemConstructorOptions[] = TOOLS.map((t) => ({
     label: `${t.icon}  ${t.label}`,
-    click: () => openTool(t.id),
+    click: () => {
+      selected?.();
+      openTool(t.id);
+    },
   }));
 
   template.push({ type: 'separator' });
   template.push({ label: '更多小工具待扩展…', enabled: false });
 
   const menu = Menu.buildFromTemplate(template);
-  if (parent) menu.popup({ window: parent });
-  else menu.popup();
+  menu.popup({ window: parent ?? undefined, callback: closed });
 }
 
 /* ------------------------------------------------------------------ */

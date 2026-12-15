@@ -1,56 +1,24 @@
-// 空导出让本文件成为「模块」：`declare global` 只能出现在模块里。
-// 移除 fmtTokens（token 统计已下架）后本文件一度没有任何 export，
-// 变成普通脚本，导致 declare global + window.pulse 全部报错。
-export {};
-
-interface AgentSession {
-  key: string;
-  agent: string;
-  agentLabel: string;
-  badge: string;
-  title: string;
-  project: string;
-  state: 'waiting_user' | 'running' | 'done_unread';
-  stateSince: number;
-  lastActivityAt: number;
-  confidence: 'exact' | 'inferred';
-  activity?: { kind: string; label: string; detail?: string };
-  pending?: { kind: string; reason?: string; since: number };
-  unread?: boolean;
-  resultSummary?: string;
-  context?: { project: string; branch?: string };
-  changedFiles?: number;
-  stallLevel?: 'ok' | 'stall' | 'stuck';
-  progress?: { turn?: number; stepSince?: number };
-}
-
-interface Snapshot {
-  items: AgentSession[];
-  sources: { id: string; label: string; ok: boolean; count: number; error?: string }[];
-  counts: { waiting: number; running: number; done: number; total: number };
-  attention: boolean;
-  /** 额度状态（可选，目前只有 Codex 提供） */
-  quota?: {
-    primary: { usedPct: number; windowMin: number; resetsAt: number };
-    secondary?: { usedPct: number; windowMin: number; resetsAt: number };
-    plan?: string;
-    sampledAt: number;
-  };
-  /** 局域网通信未读消息总数（浮窗徽章用） */
-  lanUnread?: number;
-}
+import type { AgentSession } from '../main/adapters/types';
+import type { ViewSnapshot as Snapshot } from '../main/reconcile';
+import { QuickPanel } from './quick-panel';
+import type { ToolCatalog, ToolPreferences } from './quick-panel';
 
 declare global {
   interface Window {
     pulse: {
       get(): Promise<Snapshot>;
-      state(): Promise<{ alwaysOnTop: boolean; collapsed: boolean }>;
+      state(): Promise<{ alwaysOnTop: boolean; collapsed: boolean; edgeMode: boolean }>;
       ack(key: string): void;
       ackAll(): void;
       ignore(key: string, minutes: number): void;
       itemMenu(key: string, title: string): void;
       mainMenu(): void;
       toolbox(): void;
+      tools(): Promise<ToolCatalog | null>;
+      favoriteTool(id: string): Promise<ToolPreferences | null>;
+      openTool(id: string): void;
+      onToolPreferences(cb: (preferences: ToolPreferences) => void): void;
+      copyResult(key: string): Promise<boolean>;
       collapse(v: boolean): void;
       toggleTop(): void;
       hide(): void;
@@ -76,6 +44,7 @@ interface UpdateEvent {
 
 const root = document.getElementById('root')!;
 let collapsed = false;
+let quickPanel: QuickPanel | undefined;
 let snapshot: Snapshot | null = null;
 let timerHandle: number | null = null;
 let breatheTimer: number | null = null;
@@ -460,7 +429,11 @@ function handleClick(e: MouseEvent): void {
   }
 }
 
-/** 折叠状态必须由渲染层自己立即重绘，否则窗口高度已变、内容还是旧的 */function setCollapsed(v: boolean): void {
+function setCollapsed(v: boolean): void {
+  if (quickPanel) {
+    window.pulse.hide();
+    return;
+  }
   if (collapsed === v) return;
   collapsed = v;
   window.pulse.collapse(v);
@@ -479,6 +452,10 @@ function handleContextMenu(e: MouseEvent): void {
 
 function paint(snap: Snapshot): void {
   snapshot = snap;
+  if (quickPanel) {
+    quickPanel.update(snap);
+    return;
+  }
   root.innerHTML = collapsed ? renderMini(snap) : renderFull(snap);
   syncHeight();
 }
@@ -491,6 +468,9 @@ function applyUpdate(snap: Snapshot): void {
 async function boot(): Promise<void> {
   const st = await window.pulse.state();
   collapsed = st.collapsed;
+  if (st.edgeMode) {
+    quickPanel = new QuickPanel(root, { escape: esc, badge: badgeIcon, time: relTime, stall: stallText, quota: quotaAlert }, syncHeight);
+  }
 
   const snap = await window.pulse.get();
   paint(snap);
@@ -513,21 +493,25 @@ async function boot(): Promise<void> {
       // not-available / error：清掉胶囊
       updateStatus = null;
     }
-    // 胶囊出现/消失会改变窗口高度，重画一次
-    if (snapshot) paint(snapshot);
+    if (quickPanel) quickPanel.setUpdate(updateBarHtml());
+    else if (snapshot) paint(snapshot);
   });
 
   document.addEventListener('click', handleClick);
   document.addEventListener('contextmenu', handleContextMenu);
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') setCollapsed(true);
+    if (e.key === 'Escape' && !e.isComposing) setCollapsed(true);
   });
 
   // 计时器每秒刷新相对时间 + 停滞/过期文案（只改文本，不重建 DOM）。
   // 用 data-key 匹配而不是下标 —— 完成项折叠时 DOM 里只有未折叠的条目，
   // 下标会错位，key 匹配才可靠。
   timerHandle = window.setInterval(() => {
+    if (quickPanel) {
+      quickPanel.updateTimes();
+      return;
+    }
     if (collapsed || !snapshot) return;
     const byKey = new Map(snapshot.items.map((s) => [s.key, s]));
     root.querySelectorAll('.item').forEach((n) => {
@@ -559,7 +543,7 @@ async function boot(): Promise<void> {
   // 而 700ms 一次的属性变更几乎无开销（实测 0%）。
   breatheTimer = window.setInterval(() => {
     breatheOn = !breatheOn;
-    if (collapsed) return;
+    if (collapsed || quickPanel) return;
     root.querySelectorAll('.dot.run, .dot.wait').forEach((d) => {
       d.classList.toggle('pulse-on', breatheOn);
     });

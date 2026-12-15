@@ -4,6 +4,9 @@ import { app } from 'electron';
 
 export interface PersistedState {
   window?: { x?: number; y?: number; width: number };
+  edge?: { displayId: number; side: 'left' | 'right'; position: number; mode: 'auto' | 'button' | 'hidden' };
+  favoriteTools?: string[];
+  recentTools?: string[];
   alwaysOnTop: boolean;
   collapsed: boolean;
   /** key -> 标记已读的时刻（ms）。lastActivityAt <= ack 即视为已读 */

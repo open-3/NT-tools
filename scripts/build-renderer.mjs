@@ -9,8 +9,8 @@ const rendererOut = path.join(root, 'dist', 'renderer');
 fs.mkdirSync(rendererOut, { recursive: true });
 
 await build({
-  entryPoints: ['src/renderer/index.ts'],
-  outfile: path.join(rendererOut, 'renderer.js'),
+  entryPoints: { renderer: 'src/renderer/index.ts', edge: 'src/renderer/edge.ts' },
+  outdir: rendererOut,
   bundle: true,
   platform: 'browser',
   format: 'iife',
@@ -22,6 +22,9 @@ await build({
 
 fs.copyFileSync(path.join(root, 'src', 'renderer', 'index.html'), path.join(rendererOut, 'index.html'));
 fs.copyFileSync(path.join(root, 'src', 'renderer', 'style.css'), path.join(rendererOut, 'style.css'));
+for (const file of ['edge.html', 'edge.css', 'quick-panel.css']) {
+  fs.copyFileSync(path.join(root, 'src', 'renderer', file), path.join(rendererOut, file));
+}
 
 /* ---- 工具箱里的各个小工具 ---- */
 const toolsDir = path.join(root, 'src', 'tools');

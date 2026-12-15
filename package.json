@@ -1,6 +1,6 @@
 {
   "name": "agent-pulse",
-  "version": "0.1.24",
+  "version": "0.2.0",
   "private": true,
   "description": "并发 Agent 状态浮窗 — 只读聚合 Codex / DeepSeek Harness / WorkBuddy 的进行中与未确认会话",
   "license": "MIT",
@@ -16,6 +16,7 @@
     "build": "node scripts/build-main.mjs && node scripts/build-renderer.mjs",
     "start": "node scripts/launch.mjs",
     "dev": "npm run build && node scripts/launch.mjs -- --dev",
+    "preview:edge": "npm run build && node scripts/launch.mjs -- --edge-preview",
     "test": "node scripts/test.mjs",
     "dist": "npm run build && electron-builder --win --x64"
   },
